@@ -6,8 +6,6 @@ use qdrant_client::qdrant::{
 use qdrant_client::Qdrant;
 use std::collections::HashMap;
 
-use crate::store::COLLECTION;
-
 fn point_id_to_string(id: PointId) -> String {
     match id.point_id_options {
         Some(PointIdOptions::Uuid(u)) => u,
@@ -91,11 +89,12 @@ fn val_strs(payload: &HashMap<String, qdrant_client::qdrant::Value>, key: &str) 
 
 pub async fn semantic_recall(
     client: &Qdrant,
+    collection: &str,
     vector: Vec<f32>,
     limit: u64,
     filter_type: Option<&str>,
 ) -> Result<Vec<RecallResult>> {
-    let mut builder = SearchPointsBuilder::new(COLLECTION, vector, limit).with_payload(true);
+    let mut builder = SearchPointsBuilder::new(collection, vector, limit).with_payload(true);
 
     if let Some(t) = filter_type {
         builder = builder.filter(Filter::must([Condition::matches("type", t.to_string())]));
@@ -123,6 +122,7 @@ pub async fn semantic_recall(
 
 pub async fn list_recent(
     client: &Qdrant,
+    collection: &str,
     days: i64,
     filter_type: Option<&str>,
     limit: u64,
@@ -142,7 +142,7 @@ pub async fn list_recent(
     }
 
     let filter = Filter::must(conditions);
-    let builder = ScrollPointsBuilder::new(COLLECTION)
+    let builder = ScrollPointsBuilder::new(collection)
         .filter(filter)
         .limit(limit as u32)
         .with_payload(true);
@@ -167,17 +167,17 @@ pub async fn list_recent(
         .collect())
 }
 
-pub async fn brain_stats(client: &Qdrant) -> Result<BrainStats> {
+pub async fn brain_stats(client: &Qdrant, collection: &str) -> Result<BrainStats> {
     use qdrant_client::qdrant::CountPointsBuilder;
 
-    let count_result = client.count(CountPointsBuilder::new(COLLECTION)).await?;
+    let count_result = client.count(CountPointsBuilder::new(collection)).await?;
     let total = count_result.result.map(|r| r.count).unwrap_or(0);
 
     let mut by_type: HashMap<String, u64> = HashMap::new();
     let mut offset: Option<PointId> = None;
 
     loop {
-        let mut builder = ScrollPointsBuilder::new(COLLECTION)
+        let mut builder = ScrollPointsBuilder::new(collection)
             .limit(100)
             .with_payload(true);
         if let Some(off) = offset {

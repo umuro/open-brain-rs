@@ -11,19 +11,42 @@ use uuid::Uuid;
 
 use crate::config::Config;
 
-pub const COLLECTION: &str = "open_brain";
-pub const DIM: u64 = 3072;
+/// Vector size of an existing collection, if it has a single unnamed vector.
+async fn existing_dim(client: &Qdrant, collection: &str) -> Result<Option<u64>> {
+    let info = client.collection_info(collection).await?;
+    Ok(info
+        .result
+        .and_then(|r| r.config)
+        .and_then(|c| c.params)
+        .and_then(|p| p.vectors_config)
+        .and_then(|v| v.config)
+        .and_then(|c| match c {
+            vectors_config::Config::Params(p) => Some(p.size),
+            vectors_config::Config::ParamsMap(_) => None,
+        }))
+}
 
-pub async fn ensure_collection(client: &Qdrant, cfg: &Config) -> Result<()> {
+/// Creates the collection for vectors of size `dim`, or checks that an
+/// existing one has that size (a different embedder must not write into it).
+pub async fn ensure_collection(client: &Qdrant, cfg: &Config, dim: u64) -> Result<()> {
+    let collection = cfg.collection.as_str();
     let collections = client.list_collections().await?;
-    if collections.collections.iter().any(|c| c.name == COLLECTION) {
-        tracing::info!("Collection '{}' already exists", COLLECTION);
-        return Ok(());
+    if collections.collections.iter().any(|c| c.name == collection) {
+        return match existing_dim(client, collection).await? {
+            Some(d) if d != dim => anyhow::bail!(
+                "collection '{collection}' holds {d}-dim vectors but the embedder makes {dim}-dim ones; \
+                 set QDRANT_COLLECTION to a collection built for this model"
+            ),
+            _ => {
+                tracing::info!("Collection '{}' already exists (dim={})", collection, dim);
+                Ok(())
+            }
+        };
     }
-    tracing::info!("Creating collection '{}' with dim={}", COLLECTION, DIM);
+    tracing::info!("Creating collection '{}' with dim={}", collection, dim);
     client
         .create_collection(
-            CreateCollectionBuilder::new(COLLECTION)
+            CreateCollectionBuilder::new(collection)
                 .hnsw_config(
                     HnswConfigDiffBuilder::default()
                         .m(cfg.hnsw_m)
@@ -32,7 +55,7 @@ pub async fn ensure_collection(client: &Qdrant, cfg: &Config) -> Result<()> {
                 )
                 .vectors_config(VectorsConfig {
                     config: Some(vectors_config::Config::Params(
-                        VectorParamsBuilder::new(DIM, Distance::Cosine).build(),
+                        VectorParamsBuilder::new(dim, Distance::Cosine).build(),
                     )),
                 }),
         )
@@ -41,35 +64,35 @@ pub async fn ensure_collection(client: &Qdrant, cfg: &Config) -> Result<()> {
     tracing::info!("Creating payload field indices");
     client
         .create_field_index(CreateFieldIndexCollectionBuilder::new(
-            COLLECTION,
+            collection,
             "type",
             FieldType::Keyword,
         ))
         .await?;
     client
         .create_field_index(CreateFieldIndexCollectionBuilder::new(
-            COLLECTION,
+            collection,
             "topics",
             FieldType::Keyword,
         ))
         .await?;
     client
         .create_field_index(CreateFieldIndexCollectionBuilder::new(
-            COLLECTION,
+            collection,
             "people",
             FieldType::Keyword,
         ))
         .await?;
     client
         .create_field_index(CreateFieldIndexCollectionBuilder::new(
-            COLLECTION,
+            collection,
             "created_at",
             FieldType::Integer,
         ))
         .await?;
     client
         .create_field_index(CreateFieldIndexCollectionBuilder::new(
-            COLLECTION,
+            collection,
             "importance",
             FieldType::Integer,
         ))
@@ -102,13 +125,14 @@ fn build_point(id: Uuid, vector: Vec<f32>, payload: MemoryPayload) -> PointStruc
 
 pub async fn store_memory(
     client: &Qdrant,
+    collection: &str,
     id: Uuid,
     vector: Vec<f32>,
     payload: MemoryPayload,
 ) -> Result<()> {
     client
         .upsert_points(UpsertPointsBuilder::new(
-            COLLECTION,
+            collection,
             vec![build_point(id, vector, payload)],
         ))
         .await?;
@@ -117,6 +141,7 @@ pub async fn store_memory(
 
 pub async fn store_memories_batch(
     client: &Qdrant,
+    collection: &str,
     memories: Vec<(Uuid, Vec<f32>, MemoryPayload)>,
 ) -> Result<()> {
     if memories.is_empty() {
@@ -127,7 +152,7 @@ pub async fn store_memories_batch(
         .map(|(id, vector, payload)| build_point(id, vector, payload))
         .collect();
     client
-        .upsert_points(UpsertPointsBuilder::new(COLLECTION, points))
+        .upsert_points(UpsertPointsBuilder::new(collection, points))
         .await?;
     Ok(())
 }

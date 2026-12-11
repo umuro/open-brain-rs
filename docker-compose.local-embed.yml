@@ -1,0 +1,16 @@
+# Override for the local embedder. Use together with docker-compose.yml:
+#   docker compose -f docker-compose.yml -f docker-compose.local-embed.yml up -d open-brain
+# Gemini is not called; GEMINI_API_KEY is not passed in. The old 3072-dim
+# collection `open_brain` stays untouched for undo.
+services:
+  open-brain:
+    image: open-brain-rs-open-brain:local-embed
+    environment:
+      - GEMINI_API_KEY=
+      - EMBED_PROVIDER=local
+      - LOCAL_EMBED_MODEL=${LOCAL_EMBED_MODEL:-NomicEmbedTextV15}
+      - FASTEMBED_CACHE_DIR=/models
+      - EMBED_THREADS=8
+      - QDRANT_COLLECTION=${QDRANT_COLLECTION_LOCAL:-open_brain_local}
+    volumes:
+      - ${FASTEMBED_HOST_CACHE:-~/.cache/open-brain-fastembed}:/models:ro
