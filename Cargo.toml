@@ -11,6 +11,10 @@ path = "src/main.rs"
 name = "migrate"
 path = "src/bin/migrate.rs"
 
+[[bin]]
+name = "reindex"
+path = "src/bin/reindex.rs"
+
 [dependencies]
 tokio = { version = "1", features = ["full"] }
 axum = { version = "0.7", features = ["macros"] }
@@ -32,3 +36,4 @@ futures = "0.3"
 tokio-stream = { version = "0.1", features = ["sync"] }
 async-stream = "0.3"
 lru = "0.12"
+fastembed = "5"

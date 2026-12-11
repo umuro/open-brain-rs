@@ -20,6 +20,7 @@ use mcp::transport::SessionMap;
 pub struct AppState {
     pub qdrant: Arc<qdrant_client::Qdrant>,
     pub embedder: Arc<embed::Embedder>,
+    pub collection: Arc<str>,
     pub sessions: SessionMap,
     pub stats_cache: Arc<tokio::sync::RwLock<Option<(serde_json::Value, std::time::Instant)>>>,
     pub stats_cache_ttl_secs: u64,
@@ -70,20 +71,32 @@ async fn async_main() -> anyhow::Result<()> {
 
     let cfg = config::Config::from_env()?;
 
-    let qdrant = Arc::new(qdrant_client::Qdrant::from_url(&cfg.qdrant_url).build()?);
-    store::ensure_collection(&qdrant, &cfg).await?;
+    let embedder = Arc::new(match &cfg.provider {
+        config::EmbedProvider::Gemini { api_key } => embed::Embedder::gemini(
+            api_key.clone(), // the embedder owns its key; cfg keeps the original
+            cfg.embed_cache_size,
+            cfg.embed_concurrency,
+        )?,
+        config::EmbedProvider::Local(settings) => {
+            embed::Embedder::local(settings, cfg.embed_cache_size, cfg.embed_concurrency)?
+        }
+    });
+    tracing::info!(
+        "Embedder: {} (dim={}), collection '{}'",
+        embedder.model_name(),
+        embedder.dim(),
+        cfg.collection
+    );
 
-    let embedder = Arc::new(embed::Embedder::new(
-        cfg.gemini_api_key.clone(),
-        cfg.embed_cache_size,
-        cfg.embed_concurrency,
-    ));
+    let qdrant = Arc::new(qdrant_client::Qdrant::from_url(&cfg.qdrant_url).build()?);
+    store::ensure_collection(&qdrant, &cfg, embedder.dim()).await?;
     let sessions: SessionMap = Arc::new(dashmap::DashMap::new());
     let stats_cache_ttl_secs = cfg.stats_cache_ttl_secs;
 
     let state = AppState {
         qdrant,
         embedder,
+        collection: Arc::from(cfg.collection.as_str()),
         sessions,
         stats_cache: Arc::new(tokio::sync::RwLock::new(None)),
         stats_cache_ttl_secs,
@@ -103,7 +116,7 @@ async fn async_main() -> anyhow::Result<()> {
         .layer(CorsLayer::permissive())
         .with_state(state);
 
-    let addr = format!("0.0.0.0:{}", cfg.port);
+    let addr = format!("{}:{}", cfg.bind_addr, cfg.port);
     tracing::info!("Open Brain (Rust) listening on {}", addr);
 
     let listener = tokio::net::TcpListener::bind(&addr).await?;

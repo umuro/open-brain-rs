@@ -3,6 +3,7 @@ use chrono::Utc;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use crate::embed::EmbedKind;
 use crate::recall::{brain_stats, list_recent, semantic_recall};
 use crate::store::{store_memories_batch, store_memory, MemoryPayload};
 use crate::AppState;
@@ -55,12 +56,13 @@ async fn tool_remember(args: Value, state: &AppState) -> Result<Value> {
         return Ok(json!({ "error": "content is required" }));
     }
 
-    let vector = state.embedder.embed(&content).await?;
+    let vector = state.embedder.embed(EmbedKind::Document, &content).await?;
     let id = Uuid::new_v4();
     let created_at = Utc::now().timestamp();
 
     store_memory(
         &state.qdrant,
+        &state.collection,
         id,
         vector,
         MemoryPayload {
@@ -126,7 +128,10 @@ async fn tool_remember_batch(args: Value, state: &AppState) -> Result<Value> {
 
     // Embed all contents in parallel
     let contents: Vec<&str> = parsed.iter().map(|p| p.content.as_str()).collect();
-    let embeddings = state.embedder.embed_batch(&contents).await;
+    let embeddings = state
+        .embedder
+        .embed_batch(EmbedKind::Document, &contents)
+        .await;
 
     // Build batch entries, skip failures
     let mut batch: Vec<(Uuid, Vec<f32>, MemoryPayload)> = Vec::new();
@@ -162,7 +167,7 @@ async fn tool_remember_batch(args: Value, state: &AppState) -> Result<Value> {
     }
 
     let stored = batch.len();
-    store_memories_batch(&state.qdrant, batch).await?;
+    store_memories_batch(&state.qdrant, &state.collection, batch).await?;
 
     Ok(json!({ "stored": stored, "ids": ids }))
 }
@@ -176,8 +181,15 @@ async fn tool_recall(args: Value, state: &AppState) -> Result<Value> {
         return Ok(json!({ "error": "query is required" }));
     }
 
-    let vector = state.embedder.embed(&query).await?;
-    let results = semantic_recall(&state.qdrant, vector, limit, filter_type.as_deref()).await?;
+    let vector = state.embedder.embed(EmbedKind::Query, &query).await?;
+    let results = semantic_recall(
+        &state.qdrant,
+        &state.collection,
+        vector,
+        limit,
+        filter_type.as_deref(),
+    )
+    .await?;
 
     Ok(json!(results
         .iter()
@@ -198,7 +210,14 @@ async fn tool_list_recent(args: Value, state: &AppState) -> Result<Value> {
     let filter_type = args["type"].as_str().map(String::from);
     let limit = args["limit"].as_u64().unwrap_or(50);
 
-    let results = list_recent(&state.qdrant, days, filter_type.as_deref(), limit).await?;
+    let results = list_recent(
+        &state.qdrant,
+        &state.collection,
+        days,
+        filter_type.as_deref(),
+        limit,
+    )
+    .await?;
 
     Ok(json!(results
         .iter()
@@ -225,7 +244,7 @@ async fn tool_brain_stats(state: &AppState) -> Result<Value> {
     }
 
     // Compute from Qdrant
-    let stats = brain_stats(&state.qdrant).await?;
+    let stats = brain_stats(&state.qdrant, &state.collection).await?;
     let val = json!({
         "total": stats.total,
         "by_type": stats.by_type
