@@ -92,10 +92,39 @@ SOURCE_DIR=./docs cargo run --bin migrate
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `GEMINI_API_KEY` | required | Google Gemini API key |
+| `EMBED_PROVIDER` | `gemini` | `gemini` (Google, sends text out) or `local` (fastembed ONNX model on this machine) |
+| `GEMINI_API_KEY` | required for `gemini` | Google Gemini API key |
+| `LOCAL_EMBED_MODEL` | `NomicEmbedTextV15` | fastembed model name, e.g. `BGEBaseENV15`, `BGESmallENV15` |
+| `FASTEMBED_CACHE_DIR` | `.fastembed_cache` | Model files; downloaded once, then no network is used |
+| `EMBED_THREADS` | all cores | ONNX intra-op threads for the local model |
 | `QDRANT_URL` | `http://localhost:6334` | Qdrant gRPC endpoint |
+| `QDRANT_COLLECTION` | `open_brain` | Collection; its vector size must match the model (checked at start) |
+| `BIND_ADDR` | `0.0.0.0` | Listen address (`127.0.0.1` keeps it off the network) |
 | `PORT` | `3737` | HTTP server port |
 | `RUST_LOG` | `info` | Log level |
+
+### Local embeddings (no Gemini)
+
+`EMBED_PROVIDER=local` embeds in-process; vectors differ from Gemini's, so a local
+model needs its own collection. `reindex` copies every memory into a new collection
+and embeds it again (source is only read):
+
+```bash
+EMBED_PROVIDER=local SOURCE_QDRANT_URL=http://localhost:6334 \
+QDRANT_URL=http://localhost:6334 QDRANT_COLLECTION=open_brain_local \
+  ./target/release/reindex
+```
+
+- `scripts/offline-proof.sh` runs the embedder inside a network namespace with no
+  interfaces (with controls showing the namespace really is offline).
+- `scripts/compare-recall.py` compares a local collection with the Gemini one
+  without calling Gemini (top-k neighbour agreement, fragment self-retrieval).
+- `scripts/cutover-local-embed.sh --yes` / `scripts/undo-local-embed.sh --yes`
+  switch a running compose deployment and back; the Gemini collection is kept.
+
+Measured on 3,999 memories (500 sampled; top-5 neighbours shared with Gemini /
+fragment of a memory finds it in top 5): bge-small 0.58 / –, bge-base 0.59 / 0.97,
+nomic-embed-text-v1.5 0.62 / 0.97. Re-embedding all: 2.4 / 6.6 / 8.1 min on 16 threads.
 
 ## Performance Tuning
 
